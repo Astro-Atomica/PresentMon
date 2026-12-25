@@ -44,6 +44,13 @@ namespace pmon::util::metrics
         // original OutputThread "Remove Repeated flips" pre-pass.
         static void SanitizeDisplayedRepeatedPresents(FrameData& present);
 
+        // Folds one value into a console statistics average. A value of exactly 0 resets the average.
+        static void UpdateAverage(float* avg, double value);
+
+        // Folds one ProcessPresent row into the console statistics averages below. Only the console
+        // calls this; the averages are not used by ProcessPresent or by any computed metric.
+        void UpdateAverages(const FrameMetrics& metrics);
+
         // Frame statistics
         float avgCPUDuration = 0.f;
         float avgGPUDuration = 0.f;

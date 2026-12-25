@@ -4,6 +4,8 @@
 #include <CommonUtilities/test/FloatAssert.h>
 #include "../CommonUtilities/mc/SwapChainState.h"
 #include "../CommonUtilities/mc/MetricsTypes.h"
+#include "../CommonUtilities/mc/UnifiedSwapChain.h"
+#include "../CommonUtilities/qpc.h"
 #include <memory>
 
 using namespace Microsoft::VisualStudio::CppUnitTestFramework;
@@ -268,6 +270,260 @@ namespace MetricsCoreTests
                 L"lastDisplayedScreenTime must not be cleared by a not-displayed row.");
             Assert::AreEqual(uint64_t(99), chain.lastDisplayedFlipDelay,
                 L"lastDisplayedFlipDelay must not be cleared by a not-displayed row.");
+        }
+    };
+
+    // The console statistics line prints these averages. See UnifiedSwapChain::UpdateAverages().
+    TEST_CLASS(ConsoleAverageTests)
+    {
+        using FrameMetrics = pmon::util::metrics::FrameMetrics;
+        using UnifiedSwapChain = pmon::util::metrics::UnifiedSwapChain;
+
+        static constexpr double kTolerance = 0.0001;
+
+        static FrameMetrics MakeAppRow(double cpuBusy, double cpuWait, double gpuTime)
+        {
+            FrameMetrics m{};
+            m.frameType = FrameType::Application;
+            m.msCPUBusy = cpuBusy;
+            m.msCPUWait = cpuWait;
+            m.msGPUTime = gpuTime;
+            return m;
+        }
+
+        // Same shape as CalculateCpuGpuMetrics() gives a generated frame: CPU is missing, GPU is 0.
+        static FrameMetrics MakeGeneratedRow()
+        {
+            FrameMetrics m{};
+            m.frameType = FrameType::Intel_XEFG;
+            m.msCPUBusy = pmon::util::metrics::MissingFrameMetricValue();
+            m.msCPUWait = pmon::util::metrics::MissingFrameMetricValue();
+            m.msGPUTime = 0.0;
+            return m;
+        }
+
+        // 10 ms CPU (9 busy, 1 wait) and 7 ms GPU, in ticks of 0.1 us.
+        static pmon::util::metrics::FrameData MakePresent(uint64_t index)
+        {
+            pmon::util::metrics::FrameData p{};
+            p.presentStartTime = 1'000'000 + index * 100'000;
+            p.timeInPresent = 10'000;
+            p.gpuStartTime = p.presentStartTime - 50'000;
+            p.gpuDuration = 60'000;
+            p.readyTime = p.gpuStartTime + 70'000;
+            p.finalState = PresentResult::Presented;
+            return p;
+        }
+
+    public:
+        TEST_METHOD(ApplicationRowUpdatesGpuAverage)
+        {
+            UnifiedSwapChain chain{};
+            chain.UpdateAverages(MakeAppRow(6.0, 4.0, 9.5));
+
+            AssertAreEqualWithinTolerance(10.0, chain.avgCPUDuration, kTolerance);
+            AssertAreEqualWithinTolerance(9.5, chain.avgGPUDuration, kTolerance);
+        }
+
+        TEST_METHOD(GeneratedRowLeavesCpuAverageAlone)
+        {
+            UnifiedSwapChain chain{};
+            chain.UpdateAverages(MakeAppRow(6.0, 4.0, 9.5));
+            chain.UpdateAverages(MakeGeneratedRow());
+            AssertAreEqualWithinTolerance(10.0, chain.avgCPUDuration, kTolerance);
+
+            // The average must also keep working afterwards.
+            chain.UpdateAverages(MakeAppRow(6.0, 4.0, 9.5));
+            AssertAreEqualWithinTolerance(10.0, chain.avgCPUDuration, kTolerance);
+        }
+
+        TEST_METHOD(GeneratedRowLeavesGpuAverageAlone)
+        {
+            UnifiedSwapChain chain{};
+            chain.UpdateAverages(MakeAppRow(6.0, 4.0, 9.5));
+            chain.UpdateAverages(MakeGeneratedRow());
+            AssertAreEqualWithinTolerance(9.5, chain.avgGPUDuration, kTolerance);
+        }
+
+        TEST_METHOD(GeneratedRowStillUpdatesDisplayAverages)
+        {
+            UnifiedSwapChain chain{};
+            auto generated = MakeGeneratedRow();
+            generated.msUntilDisplayed = 5.0;
+            generated.msDisplayLatency = 12.0;
+            generated.msDisplayedTime = 8.0;
+            generated.msBetweenDisplayChange = 7.0;
+            chain.UpdateAverages(generated);
+
+            AssertAreEqualWithinTolerance(12.0, chain.avgDisplayLatency, kTolerance);
+            AssertAreEqualWithinTolerance(8.0, chain.avgDisplayedTime, kTolerance);
+            AssertAreEqualWithinTolerance(5.0, chain.avgMsUntilDisplayed, kTolerance);
+            AssertAreEqualWithinTolerance(7.0, chain.avgMsBetweenDisplayChange, kTolerance);
+        }
+
+        TEST_METHOD(NotDisplayedRowLeavesDisplayAveragesAlone)
+        {
+            UnifiedSwapChain chain{};
+            auto displayed = MakeAppRow(6.0, 4.0, 9.5);
+            displayed.msUntilDisplayed = 5.0;
+            displayed.msDisplayLatency = 12.0;
+            displayed.msDisplayedTime = 8.0;
+            chain.UpdateAverages(displayed);
+            chain.UpdateAverages(MakeAppRow(6.0, 4.0, 9.5));
+
+            AssertAreEqualWithinTolerance(12.0, chain.avgDisplayLatency, kTolerance);
+            AssertAreEqualWithinTolerance(8.0, chain.avgDisplayedTime, kTolerance);
+            AssertAreEqualWithinTolerance(5.0, chain.avgMsUntilDisplayed, kTolerance);
+        }
+
+        TEST_METHOD(CpuAverageSmoothsOverRows)
+        {
+            UnifiedSwapChain chain{};
+            chain.UpdateAverages(MakeAppRow(6.0, 4.0, 9.5));
+            chain.UpdateAverages(MakeAppRow(16.0, 4.0, 19.5));
+            AssertAreEqualWithinTolerance(10.0 + 0.0165 * 10.0, chain.avgCPUDuration, kTolerance);
+        }
+
+        TEST_METHOD(GpuAverageSmoothsOverRows)
+        {
+            UnifiedSwapChain chain{};
+            chain.UpdateAverages(MakeAppRow(6.0, 4.0, 9.5));
+            chain.UpdateAverages(MakeAppRow(6.0, 4.0, 19.5));
+            AssertAreEqualWithinTolerance(9.5 + 0.0165 * 10.0, chain.avgGPUDuration, kTolerance);
+        }
+
+        // An application frame with no GPU work resets the GPU average to 0, and the next frame
+        // restarts it, as in version 2.4.1.
+        TEST_METHOD(ApplicationRowWithoutGpuTimeResetsGpuAverage)
+        {
+            UnifiedSwapChain chain{};
+            chain.UpdateAverages(MakeAppRow(6.0, 4.0, 9.5));
+            chain.UpdateAverages(MakeAppRow(6.0, 4.0, 0.0));
+            Assert::AreEqual(0.f, chain.avgGPUDuration);
+            AssertAreEqualWithinTolerance(10.0, chain.avgCPUDuration, kTolerance);
+
+            chain.UpdateAverages(MakeAppRow(6.0, 4.0, 19.5));
+            AssertAreEqualWithinTolerance(19.5, chain.avgGPUDuration, kTolerance);
+        }
+
+        // A missing CPU value is what tells UpdateAverages() that a row is not an application frame.
+        // Check that against rows from the real pipeline: application rows, displayed or not and
+        // with or without frame types or GPU work, always have a CPU value, and other rows never do.
+        TEST_METHOD(OnlyNonApplicationRowsHaveMissingCpuTime)
+        {
+            const pmon::util::QpcConverter qpc(10'000'000, 0);
+            const FrameType types[] = {
+                FrameType::NotSet, FrameType::Unspecified, FrameType::Application, FrameType::Repeated,
+                FrameType::Intel_XEFG, FrameType::AMD_AFMF, FrameType::AMD_FSR_FG,
+            };
+            for (const auto type : types) {
+                for (const bool displayed : { true, false }) {
+                    for (const bool hasTiming : { true, false }) {
+                        UnifiedSwapChain chain{};
+                        size_t typeCount = 0;
+                        for (uint64_t i = 0; i < 6; ++i) {
+                            auto p = MakePresent(i);
+                            if (!hasTiming) {
+                                p.timeInPresent = 0;
+                                p.gpuStartTime = 0;
+                                p.gpuDuration = 0;
+                                p.readyTime = 0;
+                            }
+                            if (!displayed) {
+                                p.finalState = PresentResult::Discarded;
+                            }
+                            // Alternate with application frames so that held rows are released.
+                            const auto rowType = (i & 1) ? type : FrameType::Application;
+                            p.displayed.PushBack({ rowType, p.presentStartTime + 80'000 });
+                            for (const auto& row : chain.ProcessPresent(qpc, std::move(p))) {
+                                const auto& m = row.computed.metrics;
+                                const bool isApp = m.frameType == FrameType::Application ||
+                                    m.frameType == FrameType::NotSet;
+                                Assert::AreEqual(!isApp,
+                                    pmon::util::metrics::IsMissingFrameMetricValue(m.msCPUBusy + m.msCPUWait));
+                                if (m.frameType == type) {
+                                    ++typeCount;
+                                }
+                            }
+                        }
+                        Assert::IsTrue(typeCount > 0);
+                    }
+                }
+            }
+        }
+
+        TEST_METHOD(PipelineWithoutFrameTypesGivesCpuAndGpuAverages)
+        {
+            const pmon::util::QpcConverter qpc(10'000'000, 0);
+            UnifiedSwapChain chain{};
+            for (uint64_t i = 0; i < 8; ++i) {
+                auto p = MakePresent(i);
+                p.displayed.PushBack({ FrameType::NotSet, p.presentStartTime + 80'000 });
+                for (const auto& row : chain.ProcessPresent(qpc, std::move(p))) {
+                    chain.UpdateAverages(row.computed.metrics);
+                }
+            }
+            AssertAreEqualWithinTolerance(10.0, chain.avgCPUDuration, kTolerance);
+            AssertAreEqualWithinTolerance(7.0, chain.avgGPUDuration, kTolerance);
+            AssertAreEqualWithinTolerance(10.0, chain.avgDisplayedTime, kTolerance);
+        }
+
+        // msGPUTime falls back to GPU busy time when the GPU start time is missing, as in the CSV.
+        TEST_METHOD(PipelineWithoutGpuStartTimeUsesGpuBusyTime)
+        {
+            const pmon::util::QpcConverter qpc(10'000'000, 0);
+            UnifiedSwapChain chain{};
+            for (uint64_t i = 0; i < 8; ++i) {
+                auto p = MakePresent(i);
+                p.gpuStartTime = 0;
+                p.displayed.PushBack({ FrameType::NotSet, p.presentStartTime + 80'000 });
+                for (const auto& row : chain.ProcessPresent(qpc, std::move(p))) {
+                    chain.UpdateAverages(row.computed.metrics);
+                }
+            }
+            AssertAreEqualWithinTolerance(6.0, chain.avgGPUDuration, kTolerance);
+        }
+
+        // A swap chain with only generated frames has no CPU or GPU average to show.
+        TEST_METHOD(PipelineWithOnlyGeneratedFramesKeepsCpuAndGpuAveragesAtZero)
+        {
+            const pmon::util::QpcConverter qpc(10'000'000, 0);
+            UnifiedSwapChain chain{};
+            size_t rowCount = 0;
+            for (uint64_t i = 0; i < 8; ++i) {
+                auto p = MakePresent(i);
+                p.displayed.PushBack({ FrameType::Intel_XEFG, p.presentStartTime + 80'000 });
+                for (const auto& row : chain.ProcessPresent(qpc, std::move(p))) {
+                    chain.UpdateAverages(row.computed.metrics);
+                    ++rowCount;
+                }
+            }
+            Assert::IsTrue(rowCount > 0);
+            AssertAreEqualWithinTolerance(0.0, chain.avgCPUDuration, kTolerance);
+            AssertAreEqualWithinTolerance(0.0, chain.avgGPUDuration, kTolerance);
+            AssertAreEqualWithinTolerance(10.0, chain.avgDisplayedTime, kTolerance);
+        }
+
+        TEST_METHOD(PipelineWithGeneratedFramesGivesCpuAndGpuAverages)
+        {
+            const pmon::util::QpcConverter qpc(10'000'000, 0);
+            UnifiedSwapChain chain{};
+            size_t generatedCount = 0;
+            for (uint64_t i = 0; i < 8; ++i) {
+                auto p = MakePresent(i);
+                p.displayed.PushBack({ FrameType::Intel_XEFG, p.presentStartTime + 80'000 });
+                p.displayed.PushBack({ FrameType::Application, p.presentStartTime + 130'000 });
+                for (const auto& row : chain.ProcessPresent(qpc, std::move(p))) {
+                    if (row.computed.metrics.frameType == FrameType::Intel_XEFG) {
+                        ++generatedCount;
+                    }
+                    chain.UpdateAverages(row.computed.metrics);
+                }
+            }
+            Assert::IsTrue(generatedCount > 0);
+            AssertAreEqualWithinTolerance(10.0, chain.avgCPUDuration, kTolerance);
+            AssertAreEqualWithinTolerance(7.0, chain.avgGPUDuration, kTolerance);
+            AssertAreEqualWithinTolerance(5.0, chain.avgDisplayedTime, kTolerance);
         }
     };
 }

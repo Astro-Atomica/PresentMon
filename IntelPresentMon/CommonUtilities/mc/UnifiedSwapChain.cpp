@@ -67,6 +67,37 @@ namespace pmon::util::metrics
         }
     }
 
+    void UnifiedSwapChain::UpdateAverage(float* avg, double value)
+    {
+        float constexpr expAvgScale = 0.0165f; // similar result to 120-present moving average
+
+        if (value == 0.0) {
+            *avg = 0.f;
+        } else if (*avg == 0.f) {
+            *avg = float(value);
+        } else {
+            *avg = (1.f - expAvgScale) * *avg + expAvgScale * float(value);
+        }
+    }
+
+    void UnifiedSwapChain::UpdateAverages(const FrameMetrics& metrics)
+    {
+        // CPU and GPU work belong to application frames. Other rows, such as generated frames, have no
+        // CPU value and a GPU time of 0. They would make the CPU average NaN and reset the GPU average.
+        const double msCPU = metrics.msCPUBusy + metrics.msCPUWait;
+        if (!IsMissingFrameMetricValue(msCPU)) {
+            UpdateAverage(&avgCPUDuration, msCPU);
+            UpdateAverage(&avgGPUDuration, metrics.msGPUTime);
+        }
+
+        if (metrics.msUntilDisplayed > 0) {
+            UpdateAverage(&avgDisplayLatency, metrics.msDisplayLatency);
+            UpdateAverage(&avgDisplayedTime, metrics.msDisplayedTime);
+            UpdateAverage(&avgMsUntilDisplayed, metrics.msUntilDisplayed);
+            UpdateAverage(&avgMsBetweenDisplayChange, metrics.msBetweenDisplayChange);
+        }
+    }
+
     // ProcessPresent is the main entry point for processing a present through the
     // metric calculation and publish policy. It returns the ProcessPresentRows that
     // should be published.
