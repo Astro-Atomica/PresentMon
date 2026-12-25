@@ -233,19 +233,6 @@ static void UpdateProcessEvents(
     }
 }
 
-static void UpdateAverage(float* avg, double value)
-{
-    float constexpr expAvgScale = 0.0165f; // similar result to 120-present moving average
-
-    if (value == 0.0) {
-        *avg = 0.f;
-    } else if (*avg == 0.f) {
-        *avg = float(value);
-    } else {
-        *avg = (1.f - expAvgScale) * *avg + expAvgScale * float(value);
-    }
-}
-
 static void PruneOldSwapChainData(
     PMTraceSession const& pmSession,
     uint64_t latestTimestamp)
@@ -508,13 +495,13 @@ static void ProcessEvents(
                     }
 
                     if (computeAvg) {
-                        UpdateAverage(&chain->mUnifiedSwapChain.avgCPUDuration, m1.msBetweenPresents);
-                        UpdateAverage(&chain->mUnifiedSwapChain.avgGPUDuration, m1.msGPUDuration);
+                        UnifiedSwapChain::UpdateAverage(&chain->mUnifiedSwapChain.avgCPUDuration, m1.msBetweenPresents);
+                        UnifiedSwapChain::UpdateAverage(&chain->mUnifiedSwapChain.avgGPUDuration, m1.msGPUDuration);
 
                         if (m1.msUntilDisplayed > 0) {
-                            UpdateAverage(&chain->mUnifiedSwapChain.avgDisplayLatency, m1.msUntilDisplayed);
+                            UnifiedSwapChain::UpdateAverage(&chain->mUnifiedSwapChain.avgDisplayLatency, m1.msUntilDisplayed);
                             if (m1.msBetweenDisplayChange > 0) {
-                                UpdateAverage(&chain->mUnifiedSwapChain.avgDisplayedTime, m1.msBetweenDisplayChange);
+                                UnifiedSwapChain::UpdateAverage(&chain->mUnifiedSwapChain.avgDisplayedTime, m1.msBetweenDisplayChange);
                             }
                         }
                     }
@@ -536,13 +523,7 @@ static void ProcessEvents(
                     }
 
                     if (computeAvg) {
-                        UpdateAverage(&chain->mUnifiedSwapChain.avgCPUDuration, m.msCPUBusy + m.msCPUWait);
-                        if (m.msUntilDisplayed > 0) {
-                            UpdateAverage(&chain->mUnifiedSwapChain.avgDisplayLatency, m.msDisplayLatency);
-                            UpdateAverage(&chain->mUnifiedSwapChain.avgDisplayedTime, m.msDisplayedTime);
-                            UpdateAverage(&chain->mUnifiedSwapChain.avgMsUntilDisplayed, m.msUntilDisplayed);
-                            UpdateAverage(&chain->mUnifiedSwapChain.avgMsBetweenDisplayChange, m.msBetweenDisplayChange);
-                        }
+                        chain->mUnifiedSwapChain.UpdateAverages(m);
                     }
                 }
             }
