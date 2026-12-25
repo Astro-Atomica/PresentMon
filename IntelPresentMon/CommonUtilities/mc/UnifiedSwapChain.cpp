@@ -82,7 +82,14 @@ namespace pmon::util::metrics
 
     void UnifiedSwapChain::UpdateAverages(const FrameMetrics& metrics)
     {
-        UpdateAverage(&avgCPUDuration, metrics.msCPUBusy + metrics.msCPUWait);
+        // CPU and GPU work belong to application frames. Other rows, such as generated frames, have no
+        // CPU value and a GPU time of 0. They would make the CPU average NaN and reset the GPU average.
+        const double msCPU = metrics.msCPUBusy + metrics.msCPUWait;
+        if (!IsMissingFrameMetricValue(msCPU)) {
+            UpdateAverage(&avgCPUDuration, msCPU);
+            UpdateAverage(&avgGPUDuration, metrics.msGPUTime);
+        }
+
         if (metrics.msUntilDisplayed > 0) {
             UpdateAverage(&avgDisplayLatency, metrics.msDisplayLatency);
             UpdateAverage(&avgDisplayedTime, metrics.msDisplayedTime);
