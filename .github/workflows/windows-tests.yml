@@ -7,6 +7,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+env:
+  VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\..\vcpkg-cache
+
 permissions:
   contents: read
 
@@ -22,13 +25,25 @@ jobs:
     env:
       BUILD_DIR: build-console
     steps:
-      - uses: actions/checkout@v4
-      - name: Tool versions
+      - uses: actions/checkout@v5
+      - name: Install CMake 4
         run: |
+          python -m pip install --quiet "cmake>=4.2.2,<5"
           cmake --version
-          python --version
+      - name: Prepare dependency cache folder
+        run: New-Item -ItemType Directory -Force $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
+      - uses: actions/cache/restore@v4
+        id: deps
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: vcpkg-${{ github.job }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
       - name: Configure
         run: cmake -B $env:BUILD_DIR -S . -G "Visual Studio 17 2022" -A x64 -DPMON_BUILD_SCOPE=CONSOLE -DPMON_BUILD_TESTS=ON
+      - uses: actions/cache/save@v4
+        if: always() && steps.deps.outputs.cache-hit != 'true'
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: ${{ steps.deps.outputs.cache-primary-key }}
       - name: Build
         run: cmake --build $env:BUILD_DIR --config Release --target PresentMonTests --parallel
       - name: Recorded-trace tests
@@ -49,12 +64,28 @@ jobs:
     env:
       BUILD_DIR: build
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
+      - name: Install CMake 4
+        run: |
+          python -m pip install --quiet "cmake>=4.2.2,<5"
+          cmake --version
+      - name: Prepare dependency cache folder
+        run: New-Item -ItemType Directory -Force $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
+      - uses: actions/cache/restore@v4
+        id: deps
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: vcpkg-${{ github.job }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
       - name: Configure
-        run: cmake -B $env:BUILD_DIR -S . -G "Visual Studio 17 2022" -A x64
+        run: cmake -B $env:BUILD_DIR -S . -G "Visual Studio 17 2022" -A x64 -DPMON_PRESENTBENCH2_VULKAN_VALIDATION_LAYERS=OFF
+      - uses: actions/cache/save@v4
+        if: always() && steps.deps.outputs.cache-hit != 'true'
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: ${{ steps.deps.outputs.cache-primary-key }}
       - name: Build
         run: cmake --build $env:BUILD_DIR --config Debug --target PresentMonUnitTests --parallel
       - name: Run
